@@ -1,0 +1,26 @@
+{
+    "name": "upload-backend",
+    "version": "1.0.0",
+    "description": "Resilient large file upload backend",
+    "main": "server.js",
+    "type": "module",
+    "scripts": {
+        "start": "node server.js",
+        "dev": "node --watch server.js"
+    },
+    "keywords": [
+        "upload",
+        "chunked",
+        "resumable"
+    ],
+    "author": "",
+    "license": "MIT",
+    "dependencies": {
+        "express": "^4.18.2",
+        "mongoose": "^8.0.3",
+        "multer": "^2.0.0",
+        "yauzl": "^2.10.0",
+        "cors": "^2.8.5",
+        "dotenv": "^16.3.1"
+    }
+}
