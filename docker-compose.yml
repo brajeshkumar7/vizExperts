@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   mongodb:
     image: mongo:7.0
@@ -27,7 +25,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3001
-      - MONGODB_URI=mongodb://admin:password123@mongodb:27017/uploads?authSource=admin
+      - MONGODB_URI=mongodb+srv://kumarbrajesh7927_db_user:JAaqahJrKasbZAGX@cluster0.ovzfnzd.mongodb.net/?appName=Cluster0
       - UPLOAD_DIR=/app/uploads
       - CHUNK_SIZE=5242880
       - SIMULATE_FAILURES=false

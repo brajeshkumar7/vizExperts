@@ -15,6 +15,8 @@ export async function initUpload(filename, totalSize, totalChunks) {
     filename,
     total_size: totalSize,
     total_chunks: totalChunks
+  }, {
+    timeout: 120000 // 120 seconds timeout for init (file creation can take time for large files)
   });
   return response.data;
 }

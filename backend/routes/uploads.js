@@ -1,11 +1,11 @@
 import express from 'express';
 import Upload from '../models/Upload.js';
 import Chunk from '../models/Chunk.js';
-import { 
-  writeChunk, 
-  ensureFileExists, 
-  computeFileHash, 
-  inspectZipEntries 
+import {
+  writeChunk,
+  ensureFileExists,
+  computeFileHash,
+  inspectZipEntries
 } from '../utils/streaming.js';
 import { uploadChunk, simulateFailure } from '../middleware/upload.js';
 import { UPLOAD_DIR, CHUNK_SIZE } from '../config.js';
@@ -32,8 +32,8 @@ router.post('/init', async (req, res) => {
     const { filename, total_size, total_chunks } = req.body;
 
     if (!filename || !total_size || !total_chunks) {
-      return res.status(400).json({ 
-        error: 'Missing required fields: filename, total_size, total_chunks' 
+      return res.status(400).json({
+        error: 'Missing required fields: filename, total_size, total_chunks'
       });
     }
 
@@ -51,17 +51,28 @@ router.post('/init', async (req, res) => {
       });
       await upload.save();
 
-      // Ensure file exists (sparse file)
+      // Send response immediately, create file in background (non-blocking)
       const filePath = path.join(uploadDir, upload._id.toString());
-      await ensureFileExists(filePath, total_size);
+      
+      res.json({
+        upload_id: upload._id.toString(),
+        uploaded_chunks: upload.received_chunks
+      });
+
+      // Create file asynchronously (non-blocking)
+      ensureFileExists(filePath, total_size).catch(err => {
+        console.error(`Failed to create file for upload ${upload._id}:`, err);
+      });
+      
+      return; // Exit early since we already sent response
     } else {
       // Resume existing upload - get already received chunks
-      const chunks = await Chunk.find({ 
-        upload_id: upload._id 
+      const chunks = await Chunk.find({
+        upload_id: upload._id
       }).select('chunk_index -_id');
-      
+
       upload.received_chunks = chunks.map(c => c.chunk_index).sort((a, b) => a - b);
-      await upload.save();
+      //await upload.save();
     }
 
     res.json({
@@ -84,8 +95,8 @@ router.post('/chunk', simulateFailure, uploadChunk, async (req, res) => {
     const chunkData = req.file?.buffer;
 
     if (!upload_id || chunk_index === undefined || !chunkData) {
-      return res.status(400).json({ 
-        error: 'Missing required fields: upload_id, chunk_index, chunk data' 
+      return res.status(400).json({
+        error: 'Missing required fields: upload_id, chunk_index, chunk data'
       });
     }
 
@@ -95,21 +106,21 @@ router.post('/chunk', simulateFailure, uploadChunk, async (req, res) => {
     }
 
     if (upload.status !== 'UPLOADING') {
-      return res.status(400).json({ 
-        error: `Upload is in ${upload.status} state, cannot accept chunks` 
+      return res.status(400).json({
+        error: `Upload is in ${upload.status} state, cannot accept chunks`
       });
     }
 
     // Check if chunk already exists (idempotency)
-    const existingChunk = await Chunk.findOne({ 
-      upload_id: upload._id, 
-      chunk_index: parseInt(chunk_index) 
+    const existingChunk = await Chunk.findOne({
+      upload_id: upload._id,
+      chunk_index: parseInt(chunk_index)
     });
 
     if (existingChunk) {
       // Chunk already received, return success
-      return res.json({ 
-        success: true, 
+      return res.json({
+        success: true,
         message: 'Chunk already received',
         chunk_index: parseInt(chunk_index)
       });
@@ -143,7 +154,7 @@ router.post('/chunk', simulateFailure, uploadChunk, async (req, res) => {
     }
 
     // Update upload's received_chunks array atomically
-    const updatedUpload = await Upload.findByIdAndUpdate(
+    /*const updatedUpload = await Upload.findByIdAndUpdate(
       upload._id,
       {
         $addToSet: { received_chunks: parseInt(chunk_index) }
@@ -155,12 +166,25 @@ router.post('/chunk', simulateFailure, uploadChunk, async (req, res) => {
     if (updatedUpload.received_chunks) {
       updatedUpload.received_chunks.sort((a, b) => a - b);
       await updatedUpload.save();
-    }
+    }*/
+    await Upload.updateOne(
+      { _id: upload._id },
+      {
+        $addToSet: { received_chunks: parseInt(chunk_index) },
+        $inc: { received_chunks_count: 1 }
+      }
+    );
+
 
     // Check if all chunks are received (reload to get accurate count)
+    /*const finalUpload = await Upload.findById(upload._id);
+    const allChunksReceived = finalUpload.received_chunks.length === finalUpload.total_chunks;*/
     const finalUpload = await Upload.findById(upload._id);
-    const allChunksReceived = finalUpload.received_chunks.length === finalUpload.total_chunks;
-    
+
+    const allChunksReceived =
+      finalUpload.received_chunks_count === finalUpload.total_chunks;
+
+
     res.json({
       success: true,
       chunk_index: parseInt(chunk_index),
@@ -191,12 +215,17 @@ router.post('/finalize', async (req, res) => {
 
     // Atomic check and update to prevent double finalization
     const result = await Upload.findOneAndUpdate(
-      { 
-        _id: upload_id, 
+      {
+        _id: upload_id,
         status: 'UPLOADING',
-        $expr: { $eq: [{ $size: '$received_chunks' }, '$total_chunks'] }
+        $expr: {
+          _id: upload_id,
+          status: 'UPLOADING',
+          received_chunks_count: upload.total_chunks
+        }
+        //{ $eq: [{ $size: '$received_chunks' }, '$total_chunks'] }
       },
-      { 
+      {
         $set: { status: 'PROCESSING' }
       },
       { new: true }
@@ -207,8 +236,8 @@ router.post('/finalize', async (req, res) => {
       const currentUpload = await Upload.findById(upload_id);
       return res.json({
         success: false,
-        message: currentUpload.status === 'PROCESSING' 
-          ? 'Finalization already in progress' 
+        message: currentUpload.status === 'PROCESSING'
+          ? 'Finalization already in progress'
           : 'Not all chunks received yet',
         status: currentUpload.status,
         received: currentUpload.received_chunks.length,
@@ -219,8 +248,8 @@ router.post('/finalize', async (req, res) => {
     // Start finalization asynchronously
     finalizeUpload(upload_id).catch(err => {
       console.error('Finalization error:', err);
-      Upload.findByIdAndUpdate(upload_id, { 
-        status: 'FAILED' 
+      Upload.findByIdAndUpdate(upload_id, {
+        status: 'FAILED'
       }).catch(console.error);
     });
 
@@ -246,8 +275,8 @@ router.get('/:id/status', async (req, res) => {
       return res.status(404).json({ error: 'Upload not found' });
     }
 
-    const progress = upload.total_chunks > 0 
-      ? (upload.received_chunks.length / upload.total_chunks) * 100 
+    const progress = upload.total_chunks > 0
+      ? (upload.received_chunks.length / upload.total_chunks) * 100
       : 0;
 
     res.json({

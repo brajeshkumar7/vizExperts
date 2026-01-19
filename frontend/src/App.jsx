@@ -15,7 +15,8 @@ function App() {
     finalHash,
     zipEntries,
     startUpload,
-    resumeUpload
+    resumeUpload,
+    resetUpload
   } = useUpload();
 
   const fileInputRef = useRef(null);
@@ -33,7 +34,7 @@ function App() {
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragging(false);
-    
+
     const file = e.dataTransfer.files[0];
     if (file) {
       handleFileSelect(file);
@@ -63,6 +64,12 @@ function App() {
     }
   };
 
+  const handleReset = () => {
+    resetUpload();
+    setResumeId(''); // Clear resume input field
+    setIsDragging(false); // Reset drag state
+  };
+
   const formatTime = (seconds) => {
     if (!seconds) return '--';
     if (seconds < 60) return `${Math.round(seconds)}s`;
@@ -73,6 +80,8 @@ function App() {
 
   const getStatusClass = () => {
     switch (status) {
+      case 'initializing':
+        return 'status-processing';
       case 'uploading':
         return 'status-uploading';
       case 'processing':
@@ -136,13 +145,31 @@ function App() {
         </>
       )}
 
-      {uploadId && (
+      {(uploadId || status === 'initializing') && (
         <div className="progress-section">
-          <div style={{ marginBottom: '20px' }}>
-            <h2>{filename}</h2>
-            <p style={{ color: '#666', fontSize: '14px' }}>
-              Upload ID: <code>{uploadId}</code>
-            </p>
+          <div style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <div style={{ flex: 1 }}>
+              <h2>{filename || 'Preparing upload...'}</h2>
+              {uploadId && (
+                <p style={{ color: '#666', fontSize: '14px' }}>
+                  Upload ID: <code>{uploadId}</code>
+                </p>
+              )}
+              {status === 'initializing' && (
+                <p style={{ color: '#666', fontSize: '14px' }}>
+                  Initializing upload...
+                </p>
+              )}
+            </div>
+            {uploadId && (
+              <button
+                onClick={handleReset}
+                className="back-button"
+                style={{ marginLeft: '20px' }}
+              >
+                ← Back to Upload
+              </button>
+            )}
           </div>
 
           <div className={`status ${getStatusClass()}`}>
@@ -152,20 +179,24 @@ function App() {
           <div className="progress-bar-container">
             <div
               className="progress-bar"
-              style={{ width: `${progress}%` }}
+              style={{ width: status === 'initializing' ? '10%' : `${progress}%` }}
             >
-              {progress.toFixed(1)}%
+              {status === 'initializing' ? 'Initializing...' : `${progress.toFixed(1)}%`}
             </div>
           </div>
 
           <div className="metrics">
             <div className="metric-card">
               <div className="metric-label">Upload Speed</div>
-              <div className="metric-value">{speed} MB/s</div>
+              <div className="metric-value">
+                {(status === 'uploading' && speed !== null && speed !== undefined && speed > 0) ? `${speed} MB/s` : '--'}
+              </div>
             </div>
             <div className="metric-card">
               <div className="metric-label">Estimated Time</div>
-              <div className="metric-value">{formatTime(eta)}</div>
+              <div className="metric-value">
+                {(status === 'uploading' && eta !== null && eta !== undefined && eta > 0) ? formatTime(eta) : '--'}
+              </div>
             </div>
             <div className="metric-card">
               <div className="metric-label">Chunks</div>

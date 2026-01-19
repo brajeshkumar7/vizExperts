@@ -200,6 +200,27 @@ button:disabled {
   cursor: not-allowed;
 }
 
+.back-button {
+  background: #6c757d;
+  color: white;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: background 0.3s;
+  white-space: nowrap;
+}
+
+.back-button:hover {
+  background: #5a6268;
+}
+
+.back-button:active {
+  background: #545b62;
+}
+
 .error-message {
   background: #ffebee;
   color: #c62828;
