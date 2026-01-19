@@ -213,7 +213,7 @@ export function useUpload() {
 
           await new Promise(resolve => setTimeout(resolve, delay));
           continue;
-        } else {
+        } /*else {
           // Max retries reached
           setState(prev => ({
             ...prev,
@@ -223,6 +223,24 @@ export function useUpload() {
             },
             error: `Failed to upload chunk ${chunkIndex} after ${MAX_RETRIES} attempts`
           }));
+          return { success: false };
+        }*/
+        else {
+          // Mark chunk as error
+          setState(prev => ({
+            ...prev,
+            chunkStates: {
+              ...prev.chunkStates,
+              [chunkIndex]: 'error'
+            }
+          }));
+
+          // 🔥 IMPORTANT: Re-enqueue chunk for later retry
+          uploadQueueRef.current.push({ chunkIndex, chunkData });
+
+          // Reset retry count so it can retry again after reconnect
+          delete retryCountsRef.current[chunkKey];
+
           return { success: false };
         }
       }

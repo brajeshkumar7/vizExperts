@@ -1,28 +1,25 @@
-# Large File Upload System
+# Large File Upload System (Chunked + Resumable ZIP Uploads)
 
-A production-ready, fault-tolerant system for uploading large ZIP files (>1GB) with chunked uploads, resumability, retry logic, crash recovery, and memory-efficient streaming.
+I built this project to reliably upload **very large ZIP files (1GB+)** without blowing up memory, and without forcing the user to restart from 0% when something goes wrong (network drops, refreshes, backend restarts, etc.).
 
-## 🏗️ Architecture Overview
+At a high level, the frontend slices a file into chunks, uploads them with limited concurrency + retries, and the backend writes each chunk directly to disk at the right offset while tracking state in MongoDB. Once all chunks are in, the backend finalizes the upload by computing a streaming hash and inspecting ZIP entries (also streaming).
 
-The system consists of three main components:
+## What this project does
 
-1. **Frontend (React.js)**: Smart uploader with chunking, queue management, retry logic, and real-time progress tracking
-2. **Backend (Node.js + Express)**: Resilient receiver with streaming uploads, atomic finalization, and crash recovery
-3. **Database (MongoDB)**: Tracks upload state and chunk metadata for resumability
+- **Chunked uploads** (default **5MB** chunks)
+- **Pause/Resume** at any time (resume continues from missing chunks)
+- **Retry with backoff** per chunk (1s → 2s → 4s)
+- **Out-of-order chunks** supported (backend writes by offset)
+- **Streaming-only backend processing** (no full-file buffering)
+- **Crash-safe progress** (state is persisted in MongoDB + filesystem)
+- **Finalization step** with **SHA-256 integrity hash** + **ZIP listing**
+- **Cleanup job** for stale uploads / orphaned files
 
-### Key Features
+## Architecture (quick)
 
-- ✅ **Chunked Uploads**: Files split into 5MB chunks
-- ✅ **Resumable**: Resume from any point after page refresh or crash
-- ✅ **Concurrent Uploads**: Max 3 concurrent chunk uploads
-- ✅ **Retry Logic**: Exponential backoff (1s → 2s → 4s) with 3 retries
-- ✅ **Out-of-Order Handling**: Chunks can arrive in any order
-- ✅ **Memory Efficient**: Streaming operations, no full file buffering
-- ✅ **Crash Recovery**: Backend restarts don't lose progress
-- ✅ **ZIP Inspection**: Lists ZIP contents without extraction
-- ✅ **SHA-256 Hashing**: Computed via streaming
-- ✅ **Atomic Finalization**: Prevents double-processing
-- ✅ **Cleanup Jobs**: Removes stale uploads and orphaned files
+- **Frontend**: React (Vite) uploader UI + chunk queue + progress
+- **Backend**: Node.js + Express (chunk receiver + finalization)
+- **MongoDB**: upload/session state (received chunks, status, metadata)
 
 ## 📁 Project Structure
 
@@ -64,10 +61,9 @@ The system consists of three main components:
 
 ### Prerequisites
 
-- Docker and Docker Compose
-- Node.js 20+ (for local development)
+- Docker + Docker Compose
 
-### Using Docker (Recommended)
+### Running with Docker (this is how I ran everything)
 
 1. **Clone and start services:**
 
@@ -87,24 +83,7 @@ docker-compose up -d
 docker-compose logs -f backend
 ```
 
-### Local Development
-
-1. **Backend:**
-
-```bash
-cd backend
-npm install
-cp .env.example .env  # Edit with your MongoDB URI
-npm start
-```
-
-2. **Frontend:**
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
+> Note: I didn’t run services locally for this project submission — everything (frontend, backend, mongo) runs via Docker Compose.
 
 ## 🔄 Upload Flow
 
@@ -193,26 +172,42 @@ All file operations use Node.js streams to avoid loading entire files into memor
 
 ## 🔁 Resume Logic
 
-### How It Works
+### How I handled Pause/Resume
 
-1. **Frontend Refresh:**
-   - User uploads file → gets `upload_id`
-   - Page refreshes → `upload_id` lost
-   - User enters `upload_id` → calls `GET /uploads/:id/status`
-   - Backend returns current state
-   - Frontend can resume if file is still available
+I treated “resume” as **reconciling client intent with server truth**:
 
-2. **Backend Crash:**
-   - Chunks are written to disk immediately
-   - MongoDB tracks received chunks
-   - On restart, `POST /uploads/init` returns existing upload
-   - Missing chunks are re-uploaded
+- **Source of truth** lives on the backend:
+  - MongoDB stores `received_chunks` and upload `status`
+  - The filesystem already contains written bytes at chunk offsets
+- The frontend can safely stop sending chunks at any time, and later ask the backend what it already has.
 
-### State Persistence
+In practice:
 
-- **MongoDB**: Tracks which chunks are received
-- **File System**: Chunks written at correct offsets
-- **No Frontend State**: Upload state lives in backend
+- **Pause**: the frontend stops scheduling new chunk requests (anything already in-flight can finish, but no new ones start).
+- **Resume**:
+  - The frontend calls `POST /uploads/init` (or `GET /uploads/:id/status` depending on flow)
+  - The backend returns `uploaded_chunks` / `received_chunks`
+  - The frontend computes the set difference and uploads only **missing** chunks
+
+Because chunk writes are **idempotent** and tracked in MongoDB, resuming doesn’t corrupt the file: duplicates are ignored and missing chunks are filled in.
+
+
+## 🌐 Network Disconnect Resilience Demo
+
+This project was tested with a 1GB+ ZIP file while manually disconnecting the browser network
+using Chrome DevTools (Network → Offline).
+
+During the disconnect:
+- Some chunk uploads failed
+- The UI remained responsive
+- Failed chunks retried automatically
+
+After reconnecting:
+- Already uploaded chunks were skipped
+- Failed chunks resumed automatically
+- Upload completed successfully without restarting
+
+This confirms the system survives temporary network failures as required.
 
 ## 🔄 Retry & Backoff
 
@@ -435,71 +430,34 @@ VITE_API_URL=http://localhost:3001
 
 Set `SIMULATE_FAILURES=true` in backend environment to simulate 30% random failures.
 
-## 🎯 Trade-offs & Design Decisions
+## ✅ File integrity (hashing)
 
-### 1. Chunk Size (5MB)
+To verify that the final file on disk is exactly what was uploaded, I compute a **SHA-256 hash** during finalization using a **read stream** (so it stays memory-safe even for huge files).
 
-- **Pros**: Good balance between network efficiency and retry granularity
-- **Cons**: More chunks = more database records
-- **Alternative**: Configurable chunk size
+- Hashing happens **after** all chunks are received and the file is assembled on disk.
+- The computed hash is stored on the `Upload` document as `final_hash`.
 
-### 2. Max Concurrent (3)
+This doesn’t replace transport-level integrity, but it gives a reliable “single value” checksum for validation and auditing.
 
-- **Pros**: Prevents overwhelming server/network
-- **Cons**: Slower for very large files
-- **Alternative**: Adaptive concurrency based on network speed
+## 🎯 Known trade-offs I made
 
-### 3. MongoDB for State
+- **Chunk size fixed at 5MB**: solid default for retries vs overhead, but not adaptive.
+- **Max concurrency fixed (3)**: safer for server/network, but slower on very fast connections.
+- **MongoDB dependency**: simplifies resumability + atomic finalization, but adds an external service.
+- **Filesystem storage (single-node)**: straightforward and fast locally, but not horizontally scalable without shared storage.
+- **Chunk uploads use Multer buffering**: okay for 5MB chunks, but memory usage scales with concurrency (a streaming multipart parser would reduce memory further).
+- **Status updates via polling**: simpler than websockets, but less real-time and adds repeated requests.
 
-- **Pros**: Persistent, queryable, atomic operations
-- **Cons**: Additional dependency
-- **Alternative**: Redis (faster, but less persistent)
+## 🚀 Further enhancements (next steps)
 
-### 4. File System Storage
-
-- **Pros**: Simple, direct access
-- **Cons**: Not scalable across multiple servers
-- **Alternative**: Object storage (S3, GCS) with presigned URLs
-
-### 5. In-Memory Chunk Buffering (Multer)
-
-- **Pros**: Simple, works for 5MB chunks
-- **Cons**: Memory usage scales with concurrency
-- **Alternative**: Stream directly to disk (more complex)
-
-## 🚀 Future Enhancements
-
-1. **Multi-Server Support:**
-   - Shared file storage (S3, NFS)
-   - Distributed lock for finalization
-
-2. **Adaptive Chunking:**
-   - Dynamic chunk size based on network speed
-   - Larger chunks for fast connections
-
-3. **Compression:**
-   - Compress chunks before upload
-   - Decompress on backend
-
-4. **Encryption:**
-   - Client-side encryption before upload
-   - End-to-end encryption
-
-5. **Progress Persistence:**
-   - Store progress in localStorage
-   - Auto-resume on page load
-
-6. **WebSocket Updates:**
-   - Real-time progress via WebSocket
-   - No polling needed
-
-7. **Chunk Verification:**
-   - Compute chunk hash on frontend
-   - Verify on backend
-
-8. **Rate Limiting:**
-   - Per-IP rate limits
-   - Per-upload rate limits
+- **Multi-server support**: shared storage (S3/NFS) + distributed lock for finalization.
+- **Adaptive chunking & concurrency**: tune based on network speed and server load.
+- **Chunk-level integrity**: optional per-chunk hashes from the client, verified server-side.
+- **True streaming chunk receiver**: avoid buffering multipart chunks in memory.
+- **Better resume UX**: persist `upload_id` and local state (localStorage) + auto-resume on reload.
+- **WebSocket progress**: push progress/finalization events instead of polling.
+- **Security hardening**: auth, per-upload permissions, rate limiting, and upload quotas.
+- **Observability**: structured logs + metrics (chunk latency, retry rates, failure reasons).
 
 ## 📝 License
 
@@ -507,8 +465,6 @@ MIT
 
 ## 🤝 Contributing
 
-This is a production-ready reference implementation. Feel free to adapt it for your needs.
+This is a reference implementation of the approach I took. Feel free to adapt it if you want to build on it.
 
 ---
-
-**Built with ❤️ for handling large file uploads at scale.**

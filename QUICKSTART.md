@@ -59,14 +59,17 @@ You can run this project in this way:
    docker-compose down -v
    ```
 8. **Rebuild and start (this will pick up the code fix)**
-   ```docker-compose up -d --build frontend
+   ```bash
+   docker-compose up -d --build frontend
    ```
 
-**Or rebuild everything**
-   ```docker-compose up -d --build
+     **Or rebuild everything**
+   ```bash
+   docker-compose up -d --build
    ```
 9. **Restart just the frontend/backend container**
-   ```docker-compose restart frontend/backend
+   ```bash
+   docker-compose restart frontend/backend
    ```
 ---
 
@@ -84,10 +87,43 @@ You can run this project in this way:
    - Refresh the page
    - Enter the Upload ID to resume
 
-4. **Test retry logic (optional):**
-   - Set `SIMULATE_FAILURES=true` in backend `.env`
-   - Restart backend
-   - Upload a file - you'll see retries in action
+4. **1GB Upload Surviving Network Disconnect**
+   - Start the application:
+   ```docker-compose up```
+   - Open in browser:
+    ```http://localhost:3000```
+   - Start a large upload (>1GB)
+     - Click Upload
+     - Select random_1_2gb.zip
+     - Let the upload reach 20–40%
+     - Make sure:
+       - Progress bar < 100%
+       - Chunk count is increasing
+       - Chunks are actively uploading
+   - Simulate network disconnect
+     - Press F12 (Chrome DevTools)
+     - Go to Network tab
+     - Set Throttling → Offline
+   - Observe during disconnect
+     - You should see:
+       - Some chunk uploads fail
+       - Failed chunks turn Error / Retrying
+       - Upload pauses
+       - UI stays responsive (no crash)
+   - Restore network
+     - In DevTools:
+     ```Network → Throttling → No throttling / Online```
+   - Upload resumes automatically
+     - You should see:
+     - Failed chunks retry automatically
+     - Already uploaded chunks are skipped
+     - Progress continues from previous % (not restarted)
+   - Upload completes
+     - Final state:
+     - Status → COMPLETED
+     - Progress → 100%
+     - All chunks uploaded (e.g. 246 / 246)
+     - Hash and ZIP contents shown
 
 ---
 
@@ -103,9 +139,7 @@ If ports 3000, 3001, or 27017 are already in use:
     - "3002:3001"  # Change 3001 to 3002
   ```
 
-**Local:**
-- Stop the service using the port
-- Or change the port in `.env` files
+
 
 ### MongoDB Connection Issues
 
@@ -201,9 +235,6 @@ docker-compose down
 docker-compose down -v
 ```
 
-### Local Development
-- Press `Ctrl+C` in each terminal running services
-- Stop MongoDB if running locally
 
 ---
 
